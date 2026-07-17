@@ -17,7 +17,7 @@ The codebase is currently being finalized and will be made publicly available in
 
 ## Contact
 
-In the meantime, for questions, collaboration inquiries, or early access requests, please contact the corresponding author:
+In the meantime, for questions, collaboration inquiries, or early access requests, please contact the corresponding author or :
 
 
 ---
