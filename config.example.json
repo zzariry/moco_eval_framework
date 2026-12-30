@@ -1,0 +1,18 @@
+{
+    "data_dir": "/path/to/data",
+    "rawdata_dir": "/path/to/rawdata",
+    "scratch_dir": "/path/to/scratch",
+    "scripts_dir": "/path/to/these/scripts",
+    "retromocobox_dir": "/path/to/retroMoCoBox",
+
+    "matlab": "/path/to/matlab/bin/matlab",
+    "freesurfer_home": "/path/to/freesurfer",
+    "siemens_to_ismrmrd": "/path/to/ismrmrd_env/bin/siemens_to_ismrmrd",
+    "python_reconstruction": "/path/to/reconstruction_env/bin/python",
+    "python_metrics": "/path/to/metrics_env/bin/python",
+
+    "excluded_sessions": ["session_98", "session_99"],
+    "fatnav_precision_sessions": ["session_01", "session_02"],
+    "fatnav_estimate": "single",
+    "session_table_pattern": "session_*.xlsx"
+}

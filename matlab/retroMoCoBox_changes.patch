@@ -1,0 +1,284 @@
+diff --git a/addRetroMoCoBoxToPath.m b/addRetroMoCoBoxToPath.m
+index 31652d0..4996c74 100755
+--- a/addRetroMoCoBoxToPath.m
++++ b/addRetroMoCoBoxToPath.m
+@@ -10,6 +10,7 @@ addpath([retroMoCoPath '/fatnavtools']);
+ addpath([retroMoCoPath '/generaltools']);
+ addpath([retroMoCoPath '/images']);
+ addpath([retroMoCoPath '/niftitools']);
++addpath([retroMoCoPath '/irt']);
+ if exist([retroMoCoPath '/mapVBVD_20160905'],'dir')
+     addpath([retroMoCoPath '/mapVBVD_20160905']);
+-end
+\ No newline at end of file
++end
+diff --git a/fatnavtools/applyRetroMC_nufft.m b/fatnavtools/applyRetroMC_nufft.m
+index 812f15b..8d9e347 100755
+--- a/fatnavtools/applyRetroMC_nufft.m
++++ b/fatnavtools/applyRetroMC_nufft.m
+@@ -1,4 +1,4 @@
+-function [gdata, st, newData] = applyRetroMC_nufft(kdata_in, alignMats, alignDim, alignIndices, useTable, dataDims_mm, fullMatrixDims, kspaceCentre, cgIterations, oversampFactor)
++function [gdata, st, newData] = applyRetroMC_nufft(kdata_in, alignMats, alignDim, alignIndices, useTable, dataDims_mm, fullMatrixDims, Hxyz_os, kspaceCentre, cgIterations, oversampFactor)
+ % The alignMats are a series of 4x4 (rigid-body) matrices describing the
+ % motion, one for each set of k-space lines with the same motion parameters.
+ % Displacements (4th column of alignMats) are in mm, or voxels if no 'dataDims_mm' are specified
+@@ -29,15 +29,15 @@ function [gdata, st, newData] = applyRetroMC_nufft(kdata_in, alignMats, alignDim
+ %             then the NUFFT is not applied. Useful if just trying to get
+ %             at the st object.
+ 
+-if nargin < 10
++if nargin < 11
+     oversampFactor = 1.5;
+ end
+ 
+-if nargin < 9
++if nargin < 10
+     cgIterations = 1;
+ end
+ 
+-if nargin < 8
++if nargin < 9
+     kspaceCentre = size(kdata_in)/2 + 1;
+ end
+ 
+@@ -206,6 +206,7 @@ clear crds kdata_in om
+ 
+ if cgIterations==1    
+     gdata = nufft_adj_single(newData(:),st);
++    gdata = ifft3s(fft3s(gdata(:,1+(Ny-Hxyz_os(2))/2:end-((Ny-Hxyz_os(2))/2),:),1),1)*prod(Hxyz_os);
+ else
+     if cgIterations==-1
+         % trick to skip applying the nufft if we just want to get at the st
+diff --git a/fatnavtools/processFatNavs_GRAPPA4x4.m b/fatnavtools/processFatNavs_GRAPPA4x4.m
+index db3633d..653ba0e 100755
+--- a/fatnavtools/processFatNavs_GRAPPA4x4.m
++++ b/fatnavtools/processFatNavs_GRAPPA4x4.m
+@@ -94,9 +94,9 @@ if (~isfield(twix_obj,'FatNav') || ~isfield(twix_obj,'FatNav_refscan'))
+ end
+ 
+ 
+-[indexOfFirstNav, bShowFigs, nVirtualCoilsFatNavs, FatNavRes_mm, nSliceNeighbours, bApplyNoseFix, iAve, appendString] = ...
++[indexOfFirstNav, bShowFigs, nVirtualCoilsFatNavs, FatNavRes_mm, nSliceNeighbours, bApplyNoseFix, iAve, InPlaneRot, appendString] = ...
+     process_options(varargin,'indexOfFirstNav',1,'showFigs',1,'nVirtualCoilsFatNavs',[],...
+-                    'FatNavRes_mm',2,'nSliceNeighbours',0,'bApplyNoseFix',0, 'iAve', 1, 'appendString', '');
++                    'FatNavRes_mm',2,'nSliceNeighbours',0,'bApplyNoseFix',0, 'iAve', 1, 'InPlaneRot', 0, 'appendString', '');
+ 
+ %% For testing code without calling as function:
+ 
+@@ -440,6 +440,7 @@ if nProcessedImages~=nT % assume images are there, but not the alignment of them
+         fatnavdata(nx,ny,nz,1) = 0; % extend to full size
+         
+         fatnavdata = circshift(fatnavdata,double([nx-nxMeas ny-nyMeas 0 0]));
++        %fatnavdata = circshift(fatnavdata,double([round((nx-nxMeas)/2) round((ny-nyMeas)/2) 0 0])); % Z.Z
+         
+         if any(offsetsXYZ)
+             fatnavdata = bsxfun(@times,fatnavdata,offsetPhase);
+@@ -471,9 +472,12 @@ if nProcessedImages~=nT % assume images are there, but not the alignment of them
+         disp(['FatNav ' num2str(iT) ' out of ' num2str(nT)]);
+         timingEachFatNav(iT) = toc;
+         
++        full_GRAPPArecons = circshift(full_GRAPPArecons, double([0 -7 7]));
++        full_GRAPPArecons = permute(imrotate(permute(full_GRAPPArecons, [3 2 1]), nonzeros(rotmat2euler(InPlaneRot)), 'bicubic', 'crop'), [3 2 1]);
+         
+         sn(full_GRAPPArecons,[fatnavdir '/eachFatNav_' num2str(iT,'%.3d') '.nii'],FatNavRes_mm*[1 1 1]);
+-        
++        %save([fatnavdir '/eachFatNav_' num2str(iT,'%.3d') '.mat'],'full_GRAPPArecons');
++     
+         if bShowFigs
+             fig(figIndex)
+             orthoview(full_GRAPPArecons,'useNewFig',0);
+diff --git a/fatnavtools/reconstructSiemensVolume.m b/fatnavtools/reconstructSiemensVolume.m
+index 462e29f..b413c83 100755
+--- a/fatnavtools/reconstructSiemensVolume.m
++++ b/fatnavtools/reconstructSiemensVolume.m
+@@ -221,10 +221,23 @@ end
+ [~, permutedims_toXYZ] = sort(permutedims);
+ swapDims_rps = reconPars.swapDims_xyz(permutedims_toXYZ);
+ 
++
+ % Note that in the following Hrps refers to the dimensions of the host
+ % sequence when fully reconstructed, whereas hrps refers to the dimensions
+ % of the acquired data. To avoid wasting memory, matrices are not always
+ % filled to their full size immediately.
++
++%% Z.Z % Handle Phase OverSampling at reconstruction
++if isfield(twix_obj.hdr.MeasYaps.sKSpace,'dPhaseOversamplingForDialog')
++    Hrps_os= [twix_obj.hdr.MeasYaps.sKSpace.lBaseResolution 
++        floor(twix_obj.hdr.MeasYaps.sKSpace.lPhaseEncodingLines / (1 + twix_obj.hdr.MeasYaps.sKSpace.dPhaseOversamplingForDialog))
++        twix_obj.hdr.MeasYaps.sKSpace.lPartitions].';
++else
++    Hrps_os=[twix_obj.hdr.MeasYaps.sKSpace.lBaseResolution twix_obj.hdr.MeasYaps.sKSpace.lPhaseEncodingLines twix_obj.hdr.MeasYaps.sKSpace.lPartitions].';
++end
++
++Hxyz_os = Hrps_os(permutedims);
++
+ Hrps = [twix_obj.hdr.MeasYaps.sKSpace.lBaseResolution twix_obj.hdr.MeasYaps.sKSpace.lPhaseEncodingLines twix_obj.hdr.MeasYaps.sKSpace.lPartitions].';
+ % the line above can be adapted to get the right numbers if there is also oversampling in the slice direction:
+ % Hrps = [twix_obj.hdr.MeasYaps.sKSpace.lBaseResolution twix_obj.hdr.MeasYaps.sKSpace.lPhaseEncodingLines round(twix_obj.hdr.MeasYaps.sKSpace.lPartitions/(1+twix_obj.hdr.MeasYaps.sKSpace.dSliceOversamplingForDialog))].';
+@@ -241,7 +254,7 @@ Axyz = Arps(permutedims);
+ FOVrps = [twix_obj.hdr.MeasYaps.sSliceArray.asSlice{1}.dReadoutFOV twix_obj.hdr.MeasYaps.sSliceArray.asSlice{1}.dPhaseFOV twix_obj.hdr.MeasYaps.sSliceArray.asSlice{1}.dThickness].';
+ FOVxyz = FOVrps(permutedims);
+ 
+-hostVoxDim_mm = FOVxyz./Hxyz;
++hostVoxDim_mm = FOVxyz./Hxyz_os;
+ 
+ kspaceCentre_rps = [ceil(twix_obj.image.centerCol(1)/2) twix_obj.image.centerLin(1) twix_obj.image.centerPar(1)];
+ for iD = 1:3
+@@ -350,9 +363,19 @@ end
+ %% Process the FatNavs
+ % - First reconstruct each FatNav, then co-register using SPM to obtain
+ %   motion-estimates
++switch baseOrientation
++    case 1 % Coronal         
++        tiltTheta = acos(allNormals(1))*180/pi;
++        thisRot = euler2rmat(tiltTheta,0,0);        
++    case 2 % Transverse
++        tiltTheta = acos(allNormals(2))*180/pi;
++        thisRot = euler2rmat(tiltTheta,0,0);
++    case 3 % Sagittal
++        thisRot = euler2rmat(dInPlaneRot*180/pi,0,0);
++end
+ 
+ [ACSims, timingReport_FatNavs, fatnavdir] = processFatNavs_GRAPPA4x4(twix_obj, ... 
+-            reconPars.outRoot,'FatNavRes_mm',reconPars.FatNavRes_mm, 'iAve', reconPars.iAve, 'appendString', appendString);
++            reconPars.outRoot,'FatNavRes_mm',reconPars.FatNavRes_mm, 'iAve', reconPars.iAve, 'InPlaneRot', thisRot, 'appendString', appendString);
+ 
+ % And put stuff into the html report
+ if exist(fatnavdir,'dir') % could have just kept the motion-parameters file...
+@@ -384,8 +407,13 @@ if exist(fatnavdir,'dir') % could have just kept the motion-parameters file...
+         fprintf(fid,['And after rigid-body registration using SPM:<br>\n']);
+         fprintf(fid,['<img src="mov_spm_eachFatNav.gif" height=%s width=%s><br><br>\n'],num2str(imdims(2)),num2str(imdims(1)));
+     end
++    if reconPars.onlyFatnavs 
++        timingReport = 0; %Z.Z
++        return % Z.Z
++    end
+ end
+ 
++ 
+ %% Do GRAPPA (if necessary) for the host sequence
+ % Note that this can use rather a lot of hard-disk space, as the raw data
+ % has to be shuffled around a few times to end up with one file per 
+@@ -605,7 +633,11 @@ if reconPars.swapDims_xyz(alignDim)
+     alignIndices = hxyz(alignDim):-1:1;  
+ else
+     % make it so that centre of k-space is not 'moved' (accounting for partial Fourier):
+-    fitMats_mm_toApply = recentre_affmats(fitMats_mm_toApply,kspaceCentre_xyz(alignDim));  
++    %fitMats_mm_toApply = recentre_affmats(fitMats_mm_toApply,kspaceCentre_xyz(alignDim));  
++    
++    %for 1 mm - manipe ananas
++    fitMats_mm_toApply = recentre_affmats(fitMats_mm_toApply,1);
++        
+     alignIndices = 1:hxyz(alignDim);
+ end
+ 
+@@ -653,20 +685,20 @@ if ~reconPars.bFullParforRecon
+     
+ else % for Parfor to work you can't use the mOut structure trick (which could either be in memory or a matfile...)
+     
+-    all_uniImage = zeros(Hxyz(1),Hxyz(2),Hxyz(3),'single');
+-    all_uniImage_corrected = zeros(Hxyz(1),Hxyz(2),Hxyz(3),'single');
+-    all_refImage = zeros(Hxyz(1),Hxyz(2),Hxyz(3),'single');
+-    all_refImage_corrected = zeros(Hxyz(1),Hxyz(2),Hxyz(3),'single');
++    all_uniImage = zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),'single');
++    all_uniImage_corrected = zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),'single');
++    all_refImage = zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),'single');
++    all_refImage_corrected = zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),'single');
+     
+     if strcmp(reconPars.coilCombineMethod,'lowres')
+-        all_ims_ref = zeros(Hxyz(1),Hxyz(2),Hxyz(3),1,'single'); % ref is only based on INV2 as it has more SNR
+-        all_ims_ref_corrected = zeros(Hxyz(1),Hxyz(2),Hxyz(3),1,'single');
++        all_ims_ref = zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),1,'single'); % ref is only based on INV2 as it has more SNR
++        all_ims_ref_corrected = zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),1,'single');
+         
+-        all_ims = complex(zeros(Hxyz(1),Hxyz(2),Hxyz(3),nS,'single'));
+-        all_ims_corrected = complex(zeros(Hxyz(1),Hxyz(2),Hxyz(3),nS,'single'));
++        all_ims = complex(zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),nS,'single'));
++        all_ims_corrected = complex(zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),nS,'single'));
+     else
+-        all_ims = zeros(Hxyz(1),Hxyz(2),Hxyz(3),nS,'single');
+-        all_ims_corrected = zeros(Hxyz(1),Hxyz(2),Hxyz(3),nS,'single');
++        all_ims = zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),nS,'single');
++        all_ims_corrected = zeros(Hxyz(1),Hxyz_os(2),Hxyz(3),nS,'single');
+         
+         all_ims_ref = []; % parfor seems to sniff around in unreachable parts of code and get annoyed if unused variables don't exist yet...
+         all_ims_ref_corrected = [];
+@@ -876,10 +908,10 @@ if ~reconPars.bFullParforRecon
+     
+ else % the much faster version with much hungrier RAM requirements:
+     
+-    parfor iC = 1:nc_keep
++    parfor iC = 1:nc_keep %parfor
+         
+-        thiscoil_ims = complex(zeros(Hxyz(1),Hxyz(2),Hxyz(3),nS,'single'));
+-        thiscoil_ims_corrected = complex(zeros(Hxyz(1),Hxyz(2),Hxyz(3),nS,'single'));
++        thiscoil_ims = complex(zeros(Hxyz_os(1),Hxyz_os(2),Hxyz_os(3),nS,'single'));
++        thiscoil_ims_corrected = complex(zeros(Hxyz_os(1),Hxyz_os(2),Hxyz_os(3),nS,'single'));
+ 
+         
+         for iS = 1:nS
+@@ -909,17 +941,42 @@ else % the much faster version with much hungrier RAM requirements:
+             
+             newData = thisData;
+             
+-            if any(hxyz~=Hxyz)
+-                thisData(Hxyz(1),Hxyz(2),Hxyz(3)) = 0; % extend to new size
+-                thisData = circshift(thisData,double([Hxyz(1)-hxyz(1) Hxyz(2)-hxyz(2) Hxyz(3)-hxyz(3)].*(1-reconPars.swapDims_xyz)));
++            %if any(hxyz~=Hxyz)
++                %thisData(Hxyz(1),Hxyz(2),Hxyz(3)) = 0; % extend to new size
++                %thisData = circshift(thisData,double([Hxyz(1)-hxyz(1) Hxyz(2)-hxyz(2) Hxyz(3)-hxyz(3)].*(1-reconPars.swapDims_xyz)));
++                % the 'double' in the above line appears necessary in certain
++                % versions of Matlab, no idea why...
++            %end
++            %% Z.Z % Phase Oversampling excluded compared to old release
++            if hxyz(1) < Hxyz_os(1)
++                thisData(Hxyz_os(1),Hxyz_os(2),Hxyz_os(3)) = 0; % extend to new size
++                thisData = circshift(thisData,double([Hxyz_os(1)-hxyz(1) Hxyz_os(2) Hxyz_os(3)].*(1-reconPars.swapDims_xyz)));
+                 % the 'double' in the above line appears necessary in certain
+                 % versions of Matlab, no idea why...
+             end
++            if hxyz(2) < Hxyz_os(2)
++                thisData(Hxyz_os(1),Hxyz_os(2),Hxyz_os(3)) = 0; % extend to new size
++                thisData = circshift(thisData,double([Hxyz_os(1) Hxyz_os(2)-hxyz(2) Hxyz_os(3)].*(1-reconPars.swapDims_xyz)));
++                % the 'double' in the above line appears necessary in certain
++                % versions of Matlab, no idea why...
++            end
++            if hxyz(3) < Hxyz_os(3)
++                thisData(Hxyz_os(1),Hxyz_os(2),Hxyz_os(3)) = 0; % extend to new size
++                thisData = circshift(thisData,double([Hxyz_os(1) Hxyz_os(2) Hxyz_os(3)-hxyz(3)].*(1-reconPars.swapDims_xyz)));
++                % the 'double' in the above line appears necessary in certain
++                % versions of Matlab, no idea why...
++            end
++            if hxyz(2) > Hxyz_os(2)
++                thisData = circshift(thisData,double([Hxyz_os(1) (Hxyz_os(2)-hxyz(2))/2 Hxyz_os(3)].*(1-reconPars.swapDims_xyz)));
++            end
+             
+             thisData = ifft3s(thisData)*prod(hxyz);
++            if hxyz(2) > Hxyz_os(2)
++                thisData = ifft3s(fft3s(thisData(:,1:end-(hxyz(2)-Hxyz_os(2)),:),1),1)*prod(Hxyz_os);
++            end
+             
+             tic
+-            thisData_corrected = applyRetroMC_nufft(newData,fitMats_mm_toApply,alignDim,alignIndices,11,hostVoxDim_mm,Hxyz,kspaceCentre_xyz);
++            thisData_corrected = applyRetroMC_nufft(newData,fitMats_mm_toApply,alignDim,alignIndices,11,hostVoxDim_mm, Hxyz, Hxyz_os, kspaceCentre_xyz);
+             timingReport_applyMoco(iC,iS) = toc;
+             
+             if nS > 1
+diff --git a/reconstructSiemensMP2RAGEwithFatNavs.m b/reconstructSiemensMP2RAGEwithFatNavs.m
+index 622d63f..1917293 100755
+--- a/reconstructSiemensMP2RAGEwithFatNavs.m
++++ b/reconstructSiemensMP2RAGEwithFatNavs.m
+@@ -285,10 +285,10 @@ end
+ 
+ [reconPars.outRoot, reconPars.tempRoot, reconPars.bLinParSwap, reconPars.bGRAPPAinRAM, reconPars.bKeepGRAPPArecon, reconPars.bKeepReconInRAM, reconPars.bFullParforRecon,...
+     reconPars.coilCombineMethod, reconPars.FatNavRes_mm, reconPars.swapDims_xyz, reconPars.bZipNIFTIs, reconPars.bKeepFatNavs,reconPars.bKeepPatientInfo,...
+-    reconPars.bKeepComplexImageData] = process_options(varargin,...
++    reconPars.bKeepComplexImageData, reconPars.onlyFatnavs] = process_options(varargin,...
+     'outRoot',[],'tempRoot',[],'bLinParSwap',0,'bGRAPPAinRAM',0,'bKeepGRAPPArecon',0,'bKeepReconInRAM',0,...
+-    'bFullParforRecon',0,'coilCombineMethod','default','FatNavRes_mm',[],'swapDims_xyz',[0 0 1],'bZipNIFTIs',1,'bKeepFatNavs',0,'bKeepPatientInfo',1,...
+-    'bKeepComplexImageData',0);
++    'bFullParforRecon',0,'coilCombineMethod','default','FatNavRes_mm',[],'swapDims_xyz',[0 0 1],'bZipNIFTIs',1,'bKeepFatNavs',1,'bKeepPatientInfo',1,...
++    'bKeepComplexImageData',0, 'onlyFatnavs', 0);
+ 
+ 
+ %%
