@@ -188,5 +188,4 @@ retroMoCoBox and are distributed under the GNU GPL v3 (`matlab/LICENSE`).
 
 ## Contact
 
-For questions, contact the corresponding author of the article or:
-
+For questions, open an issue in this repository.
